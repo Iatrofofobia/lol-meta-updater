@@ -24,4 +24,7 @@ jobs:
         env:
           GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
           GIST_ID: ad6d3ae7af75952e546e2d091fea76dc
+          WORKER_URL: https://meta.iatrofobia1.workers.dev/
+          BRIDGE_TOKEN: ${{ secrets.BRIDGE_TOKEN }}
+          FORCE_UPDATE: 'true'
         run: node scripts/update_meta.mjs
