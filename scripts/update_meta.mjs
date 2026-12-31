@@ -14,8 +14,7 @@ if (!GIST_ID || !GIST_TOKEN) {
 
 const versionsRes = await fetch('https://ddragon.leagueoflegends.com/api/versions.json');
 if (!versionsRes.ok) throw new Error(`Data Dragon HTTP ${versionsRes.status}`);
-const versions = await versionsRes.json();
-const latestPatch = versions[0];
+const latestPatch = (await versionsRes.json())[0];
 
 const prevPatch = fs.existsSync(PATCH_FILE) ? fs.readFileSync(PATCH_FILE, 'utf8').trim() : '';
 if (!FORCE_UPDATE && latestPatch === prevPatch) {
@@ -23,70 +22,56 @@ if (!FORCE_UPDATE && latestPatch === prevPatch) {
   process.exit(0);
 }
 
-const workerHeaders = {
-  Accept: 'application/json',
-  'Cache-Control': 'no-store'
-};
-if (BRIDGE_TOKEN) {
-  workerHeaders.Authorization = `Bearer ${BRIDGE_TOKEN}`;
-}
+const workerHeaders = { Accept: 'application/json', 'Cache-Control': 'no-store' };
+if (BRIDGE_TOKEN) workerHeaders.Authorization = `Bearer ${BRIDGE_TOKEN}`;
 
 const workerRes = await fetch(WORKER_URL, { headers: workerHeaders });
 if (!workerRes.ok) {
   const errBody = await workerRes.text();
-  throw new Error(`Worker HTTP ${workerRes.status}: ${errBody.slice(0, 200)}`);
+  throw new Error(`Worker HTTP ${workerRes.status}: ${errBody.slice(0, 2000)}`);
 }
 const workerMeta = await workerRes.json();
+if (workerMeta.flexError) console.warn(`Flex non aggiornata: ${workerMeta.flexError}`);
 
-const gistRes = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
-  headers: {
-    Authorization: `Bearer ${GIST_TOKEN}`,
-    Accept: 'application/vnd.github+json'
-  }
-});
+const gistHeaders = {
+  Authorization: `Bearer ${GIST_TOKEN}`,
+  Accept: 'application/vnd.github+json'
+};
+const gistUrl = `https://api.github.com/gists/${GIST_ID}`;
+
+const gistRes = await fetch(gistUrl, { headers: gistHeaders });
 if (!gistRes.ok) throw new Error(`GitHub Gist GET HTTP ${gistRes.status}`);
 const gistData = await gistRes.json();
-
 const currentContent = JSON.parse(gistData.files['lol-meta.json'].content);
+
+const clean = (list, max) =>
+  [...new Set((Array.isArray(list) ? list : []).map((s) => String(s || '').trim()).filter(Boolean))].slice(0, max);
 
 for (const role of ROLES) {
   const existing = currentContent[role] || {};
   const incoming = workerMeta[role] || {};
 
-  const incomingMasterGm = Array.isArray(incoming.master_gm) ? incoming.master_gm : [];
-  const incomingMeta = Array.isArray(incoming.meta) ? incoming.meta : incomingMasterGm;
+  const masterGm = clean(incoming.master_gm, 10);
+  const metaList = clean(incoming.meta ?? incoming.master_gm, 15);
+  const flex = clean(incoming.flex, 10);
 
-  const masterGm = [...new Set(incomingMasterGm.map((s) => String(s || '').trim()).filter(Boolean))].slice(0, 10);
-  const metaList = [...new Set(incomingMeta.map((s) => String(s || '').trim()).filter(Boolean))].slice(0, 15);
-
-  const allSet = new Set(
-    (Array.isArray(existing.all) ? existing.all : [])
-      .map((s) => String(s || '').trim())
-      .filter(Boolean)
-  );
-  for (const champ of metaList) allSet.add(champ);
+  const allSet = new Set(clean(existing.all));
+  for (const champ of [...metaList, ...flex]) allSet.add(champ);
   if (role === 'MID') allSet.add('Locke');
 
   currentContent[role] = {
     master_gm: masterGm,
     meta: metaList,
+    flex: flex.length ? flex : clean(existing.flex, 10),
     all: [...allSet].sort((a, b) => a.localeCompare(b))
   };
 }
 
-const patchRes = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+const patchRes = await fetch(gistUrl, {
   method: 'PATCH',
-  headers: {
-    Authorization: `Bearer ${GIST_TOKEN}`,
-    Accept: 'application/vnd.github+json',
-    'Content-Type': 'application/json'
-  },
+  headers: { ...gistHeaders, 'Content-Type': 'application/json' },
   body: JSON.stringify({
-    files: {
-      'lol-meta.json': {
-        content: JSON.stringify(currentContent, null, 2)
-      }
-    }
+    files: { 'lol-meta.json': { content: JSON.stringify(currentContent, null, 2) } }
   })
 });
 if (!patchRes.ok) throw new Error(`GitHub Gist PATCH HTTP ${patchRes.status}`);
